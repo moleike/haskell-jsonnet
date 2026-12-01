@@ -1,76 +1,91 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE StrictData #-}
+{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TupleSections #-}
-{-# OPTIONS_GHC -Wno-missing-signatures #-}
-{-# OPTIONS_GHC -Wno-orphans #-}
 
+{- |
+Module      : Language.Jsonnet.Object
+Copyright   : (c) 2020-2021 Alexandre Moreno
+SPDX-License-Identifier : BSD-3-Clause OR Apache-2.0
+Maintainer  : Alexandre Moreno <alexmorenocano@gmail.com>
+Stability   : experimental
+Portability : non-portable
+-}
 module Language.Jsonnet.Object (
-    Object,
+    -- * Re-exported from Eval.Types
+    Object (..),
     Field (..),
+    fieldVal,
+    fieldVis,
+    layers,
+    null,
+    assertField,
     mkBaseObject,
-    visibleKeys,
+    mkSingletonObject,
+
+    -- * Query functions
+    isVisible,
     allKeys,
+    visibleKeys,
     regularKeys,
     assertionKeys,
     lookupField,
 ) where
 
-import Data.Fix (Fix (..), foldFix)
+import Control.Lens (view)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as H
 import Data.List qualified as L
 import Data.Text (Text)
-import GHC.Generics (Generic)
 import Language.Jsonnet.Common (Visibility (..))
-import Language.Jsonnet.Syntax.Annotated (para)
-import {-# SOURCE #-} Language.Jsonnet.Value (Value)
+import Language.Jsonnet.Eval.Types (
+    Field (..),
+    Object (..),
+    assertField,
+    fieldVal,
+    fieldVis,
+    layers,
+    null,
+    mkBaseObject,
+    mkSingletonObject,
+ )
+import Prelude hiding (null)
 
-data ObjectF r
-    = Base !(HashMap Text Field)
-    | Mixin r r
-    deriving (Functor)
-
-type Object = Fix ObjectF
-
-instance Semigroup Object where
-    Fix (Base m) <> r | H.null m = r
-    l <> Fix (Base m) | H.null m = l
-    l <> r = Fix (Mixin l r)
-
-instance Monoid Object where
-    mempty = Fix (Base H.empty)
-
-data Field = Field
-    { fieldKey :: Value
-    , fieldVal :: Value
-    , fieldVis :: Visibility
-    , assertField :: Bool
-    }
-    deriving (Generic)
-
-instance Semigroup Field where
-    l <> r = r{fieldVis = fieldVis l <> fieldVis r}
-
-mkBaseObject :: HashMap Text Field -> Object
-mkBaseObject = Fix . Base
+isVisible :: Field -> Bool
+isVisible f = view fieldVis f /= Hidden && not (view assertField f)
 
 filterKeys :: (Field -> Bool) -> Object -> [Text]
-filterKeys p = L.sort . H.keys . H.filter p . flattenFields
+filterKeys _ Empty = []
+filterKeys p (Singleton k f) = [k | p f]
+filterKeys p obj = L.sort [k | (k, f) <- H.toList (flattenFields obj), p f]
 
+allKeys, visibleKeys, regularKeys, assertionKeys :: Object -> [Text]
 allKeys = filterKeys (const True)
-visibleKeys = filterKeys (not . ((||) <$> (== Hidden) . fieldVis <*> assertField))
-regularKeys = filterKeys (not . assertField)
-assertionKeys = filterKeys assertField
+visibleKeys = filterKeys isVisible
+regularKeys = filterKeys (not . view assertField)
+assertionKeys = filterKeys (view assertField)
 
 flattenFields :: Object -> HashMap Text Field
-flattenFields = foldFix $ \case
+flattenFields = \case
+    Empty -> H.empty
+    Singleton k f -> H.singleton k f
     Base m -> m
-    Mixin l r -> H.unionWith (<>) l r
+    Mixin _ l (Singleton k f) -> H.insertWith (flip (<>)) k f (flattenFields l)
+    Mixin _ l r -> H.unionWith (<>) (flattenFields l) (flattenFields r)
 
-lookupField :: Text -> Object -> Maybe (Field, Maybe Object)
-lookupField k = para $ \case
-    Base m -> (,Nothing) <$> H.lookup k m
-    Mixin (lTree, lRes) (_, rRes) ->
-        case rRes of
-            Just (f, rSuper) ->
-                Just (f, Just (maybe lTree (lTree <>) rSuper))
-            Nothing -> lRes
+{- | Look up a field, returning the field, its depth in the prototype chain,
+  and the super-object (if any) for @super@ references.
+-}
+lookupField :: Text -> Object -> Maybe (Field, Int, Maybe Object)
+lookupField k = go 0
+  where
+    go !_ Empty = Nothing
+    go !d (Singleton k' f)
+        | k == k' = Just (f, d, Nothing)
+        | otherwise = Nothing
+    go !d (Base m) = (,d,Nothing) <$> H.lookup k m
+    go !d (Mixin _ l r) =
+        case go (d + layers l) r of
+            Just (f, d', rSuper) ->
+                Just (f, d', Just (maybe l (l <>) rSuper))
+            Nothing -> go d l

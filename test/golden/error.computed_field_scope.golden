@@ -1,2 +1,2 @@
-Runtime error: variable '"x"' is not defined
+Runtime error: variable 'x' is not defined
   error.computed_field_scope.jsonnet:17:21-22 

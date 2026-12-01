@@ -13,7 +13,6 @@ import Data.Data (Data)
 import Data.Functor.Classes
 import Data.Functor.Classes.Generic
 import Data.List.NonEmpty
-import Data.Scientific (Scientific)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Typeable (Typeable)
@@ -50,7 +49,7 @@ data EField a = EField
 data ExprF a
   = ENull
   | EBool Bool
-  | ENum Scientific
+  | ENum Double
   | EStr Text
   | EIdent Ident
   | EFun [Param a] a
@@ -121,7 +120,7 @@ mkNullF = ENull
 mkIntF :: (Integral b) => b -> ExprF a
 mkIntF = ENum . fromIntegral
 
-mkFloatF :: Scientific -> ExprF a
+mkFloatF :: Double -> ExprF a
 mkFloatF = ENum
 
 mkTextF :: Text -> ExprF a

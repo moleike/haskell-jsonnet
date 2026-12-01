@@ -8,7 +8,6 @@
 module Language.Jsonnet.Error where
 
 import Control.Exception
-import Data.Scientific (Scientific)
 import Data.Text (Text)
 import Data.Typeable (Typeable)
 import Data.Void (Void)
@@ -35,7 +34,7 @@ data EvalError
   | DuplicateKey Text
   | NoSuchKey Text
   | InvalidIndex Text
-  | IndexOutOfBounds Scientific
+  | IndexOutOfBounds Double
   | DivByZero
   | VarNotFound Text
   | UnboundSelf
@@ -44,7 +43,9 @@ data EvalError
   | ExtVarNotFound Text
   | AssertionFailed Text
   | TooManyArgs Int
+  | TooFewArgs Int
   | ParamNotBound Text
+  | ParamAlreadyBound Text
   | BadParam Text
   | StdError Text
   | RuntimeError Text

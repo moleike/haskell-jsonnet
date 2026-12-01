@@ -40,6 +40,7 @@ import Language.Jsonnet.Syntax.Annotated
 import Text.Megaparsec hiding (ParseError, parse)
 import Text.Megaparsec.Char
 import Text.Megaparsec.Char.Lexer qualified as L
+import Data.Scientific (toRealFloat)
 
 type Parser = Parsec Void Text
 
@@ -179,7 +180,7 @@ stringP =
 numberP :: Parser Expr
 numberP = Fix <$> annotateLoc number <?> "number"
   where
-    number = mkFloatF <$> lexeme L.scientific
+    number = mkFloatF . toRealFloat <$> lexeme L.scientific
 
 identP :: Parser Expr
 identP =

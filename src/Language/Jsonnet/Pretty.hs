@@ -22,7 +22,7 @@ import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import Data.List.NonEmpty qualified as NE
 import Data.Maybe (fromMaybe)
-import Data.Scientific (Scientific (..))
+import Data.Scientific (Scientific (..), base10Exponent, coefficient, fromFloatDigits, toRealFloat)
 import Data.Text (Text)
 import Data.Text.Lazy.Builder
 import Data.Text.Lazy.Builder.Scientific (scientificBuilder)
@@ -74,17 +74,18 @@ passert = "assert"
 pfor = "for"
 pin = "in"
 
-prettyName :: Name a -> Doc ann
+prettyName :: Name -> Doc ann
 prettyName = pretty
 
-ppNumber :: Scientific -> Doc ann
-ppNumber s
+ppNumber :: Double -> Doc ann
+ppNumber d
     | e < 0 || e > 1024 =
         pretty $
             toLazyText $
                 scientificBuilder s
     | otherwise = pretty (coefficient s * 10 ^ e)
   where
+    s = fromFloatDigits d
     e = base10Exponent s
 
 ppJsonIndent :: Int -> JSON.Value -> Doc ann
@@ -96,7 +97,7 @@ ppJsonCompact = ppJson True 0
 ppJson :: Bool -> Int -> JSON.Value -> Doc ann
 ppJson isCompact i = \case
     JSON.Null -> pnull
-    JSON.Number n -> ppNumber n
+    JSON.Number n -> ppNumber (toRealFloat n)
     JSON.Bool True -> ptrue
     JSON.Bool False -> pfalse
     JSON.String s -> ppString (Key.fromText s)
@@ -185,7 +186,7 @@ prettyEvalError = \case
         "divide by zero exception"
     VarNotFound v ->
         "variable"
-            <+> squotes (pretty $ show v)
+            <+> squotes (pretty v)
             <+> "is not defined"
     UnboundSelf ->
         "can't use self outside of an object."
@@ -202,8 +203,9 @@ prettyEvalError = \case
     StdError e -> pretty e
     RuntimeError e -> pretty e
     ParamNotBound s ->
-        "parameter not bound:"
-            <+> pretty (show s)
+        "parameter not bound:" <+> pretty s
+    ParamAlreadyBound s ->
+        "argument" <+> pretty s <+> "already provided"
     BadParam s ->
         "function has no parameter"
             <+> squotes (pretty s)
