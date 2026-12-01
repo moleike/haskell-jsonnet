@@ -27,7 +27,7 @@ module Language.Jsonnet (
 where
 
 import Control.Monad (filterM, (<=<), (>=>))
-import Control.Monad.Catch (MonadCatch, MonadMask, MonadThrow, throwM, try)
+import Control.Monad.Catch (MonadCatch, MonadMask, MonadThrow, handle, throwM, try)
 import Control.Monad.Fix (MonadFix)
 import Control.Monad.Reader
 import Data.Aeson qualified as JSON
@@ -40,10 +40,14 @@ import Language.Jsonnet.Core
 import Language.Jsonnet.Error
 import Language.Jsonnet.Eval
 import Language.Jsonnet.Eval.Monad
-import Language.Jsonnet.Eval.Types (ImportResult (..), Importer (..), Env (Env))
+    ( EvalM,
+      Importer(Importer),
+      ImportResult(ImportResult),
+      Env(Env),
+      runEvalM,
+      asEvalError )
 import Language.Jsonnet.Pretty (prettyError)
-import Language.Jsonnet.Std.Lib hiding (stdlib)
-import Language.Jsonnet.Std.Lib qualified as Lib
+import Language.Jsonnet.Std
 import Language.Jsonnet.Value
 import System.Directory (doesFileExist)
 import System.Exit (die)
@@ -69,8 +73,8 @@ newtype JsonnetM a = JsonnetM
 
 data Config = Config
     { fname :: FilePath
-    , extVars :: Lib.ExtVars
-    , userFuncs :: Lib.UserFuncs
+    , extVars :: ExtVars
+    , userFuncs :: UserFuncs
     , jpaths :: [FilePath]
     }
 
@@ -82,6 +86,15 @@ defaultConfig =
         , userFuncs = mempty
         , jpaths = mempty
         }
+  
+mkImporter :: Config -> Importer
+mkImporter = Importer . resolveImportPath . jpaths
+
+runEval :: EvalM a -> JsonnetM a
+runEval prog = do
+    env <- Env mempty Nothing Nothing <$> mkStdlib
+    run <- asks (runEvalM <$> fname <*> mkImporter)
+    liftIO $ run env prog
 
 runJsonnetM :: Config -> JsonnetM a -> IO (Either Error a)
 runJsonnetM conf = try . (`runReaderT` conf) . unJsonnetM
@@ -89,24 +102,19 @@ runJsonnetM conf = try . (`runReaderT` conf) . unJsonnetM
 interpret :: Config -> Text -> IO (Either Error JSON.Value)
 interpret conf = runJsonnetM conf . (compile >=> evaluate)
 
-compile :: Text -> JsonnetM Core
-compile inp = do
-    fname <- asks fname
-    compileThrow fname inp
-
-stdlib :: JsonnetM Value
-stdlib = do
-    extVars <- asks extVars
-    userFuncs <- asks userFuncs
-    Lib.stdlib extVars userFuncs
-
 -- | evaluate a Core expression with the implicit stdlib
 evaluate :: Core -> JsonnetM JSON.Value
-evaluate expr = do
-    fp <- asks fname
-    importer <- Importer . resolveImportPath <$> asks jpaths
-    env <- Env mempty Nothing Nothing <$> stdlib
-    JsonnetM $ liftIO $ runEvalM fp importer env (manifest expr)
+evaluate = runEval . manifest
+
+compile :: Text -> JsonnetM Core
+compile inp = asks fname >>= flip compileThrow inp
+
+mkStdlib :: JsonnetM Value
+mkStdlib = asks (mkStdEnv <$> extVars <*> userFuncs) >>= runReaderT stdlib
+
+manifest :: Core -> EvalM JSON.Value
+manifest = handle asEvalError . rnf >=> proj
+{-# NOINLINE manifest #-}
 
 data ExtVar = ExtVar
     { extVarType :: !ExtVarType
@@ -133,20 +141,13 @@ interpretExtVar = \case
 
     interpretToValue :: Text -> IO (Either Error Value)
     interpretToValue =
-        runJsonnetM (defaultConfig{fname = "External variable"})
-            . (compile >=> evaluateToValue)
-
-    evaluateToValue :: Core -> JsonnetM Value
-    evaluateToValue expr = do
-        env <- Env mempty Nothing Nothing <$> stdlib
-        fp <- asks fname
-        importer <- Importer . resolveImportPath <$> asks jpaths
-        JsonnetM $ liftIO $ runEvalM fp importer env (whnf expr)
+        runJsonnetM defaultConfig{fname = "External variable"}
+            . (compile >=> runEval . rnf)
 
     dieError :: Error -> IO a
     dieError = die . show . prettyError
 
-constructExtVars :: [(Text, ExtVar)] -> IO Lib.ExtVars
+constructExtVars :: [(Text, ExtVar)] -> IO ExtVars
 constructExtVars = fmap (ExtVars . M.fromList) . traverse interpretExtVarPair
   where
     interpretExtVarPair :: (Text, ExtVar) -> IO (Text, Value)

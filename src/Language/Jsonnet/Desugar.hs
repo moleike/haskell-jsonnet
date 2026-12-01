@@ -54,7 +54,19 @@ instance Desugarer (Ann ExprF ()) where
 instance Desugarer (Ann ExprF SrcSpan) where
     desugarM = foldFixM go . zipWithOutermost
       where
-        go (AnnF f (a, b)) = CLoc a <$> alg b f
+        go (AnnF f (a, b))
+            | needsLoc f = CLoc a <$> alg b f
+            | otherwise = alg b f
+
+needsLoc :: ExprF a -> Bool
+needsLoc = \case
+    ENull      -> False
+    EBool _    -> False
+    EStr _     -> False
+    ENum _     -> False
+    EArr _     -> False
+    ELocal _ _ -> False
+    _          -> True
 
 -- | annotate nodes with a boolean denoting outermost objects
 zipWithOutermost :: Ann ExprF a -> Ann ExprF (a, Bool)
@@ -78,13 +90,13 @@ alg outermost = \case
     ELocal bnds e -> pure $ desugarLet bnds e
     EBinOp Mod e1 e2 ->
         -- operator % is overloaded for both modulo and string formatting
-        pure $ stdFunc "mod" (Args [Pos e1, Pos e2] Lazy)
+        pure $ stdFunc "mod" (Args [Pos e1, Pos e2] Strict)
     EBinOp op e1 e2 -> pure $ desugarBinOp op e1 e2
     EUnyOp op e -> pure $ desugarUnyOp op e
     EIfElse c t e -> pure $ desugarIfElse c t e
     EIf c t -> pure $ desugarIfElse c t (CLit Null)
     EArr e -> pure $ CArr e
-    EObj{..} -> pure $ desugarObj outermost locals fields asserts
+    EObj{..} -> desugarObj outermost locals fields asserts
     ELookup e1 i -> pure $ desugarLookup e1 (CLit (String (T.pack i)))
     EIndex e1 e2 -> pure $ desugarLookup e1 e2
     EErr e -> pure $ desugarErr e
@@ -113,22 +125,27 @@ desugarIfElse :: Desugared -> Desugared -> Desugared -> Desugared
 desugarIfElse c t e = CApp (CPrim Cond) (Args [Pos c, Pos t, Pos e] Lazy)
 
 desugarLookup :: Desugared -> Desugared -> Desugared
-desugarLookup e1 e2 = CApp (CPrim (BinOp Lookup)) (Args [Pos e1, Pos e2] Lazy)
+desugarLookup e1 e2 = CApp (CPrim (BinOp Lookup)) (Args [Pos e1, Pos e2] Strict)
 
 desugarErr :: Desugared -> Desugared
 desugarErr e = CApp (CPrim (UnyOp Err)) (Args [Pos e] Lazy)
 
 desugarBinOp :: BinOp -> Desugared -> Desugared -> Desugared
-desugarBinOp op e1 e2 = CApp (CPrim (BinOp op)) (Args [Pos e1, Pos e2] Lazy)
+desugarBinOp op e1 e2 = CApp (CPrim (BinOp op)) (Args [Pos e1, Pos e2] Strict)
 
 desugarUnyOp :: UnyOp -> Desugared -> Desugared
-desugarUnyOp op e = CApp (CPrim (UnyOp op)) (Args [Pos e] Lazy)
+desugarUnyOp op e = CApp (CPrim (UnyOp op)) (Args [Pos e] Strict)
 
-desugarObj :: Bool -> [(String, Desugared)] -> [EField Desugared] -> [Assert Desugared] -> Desugared
-desugarObj outermost locals fields asserts = obj
+desugarObj :: Bool -> [(String, Desugared)] -> [EField Desugared] -> [Assert Desugared] -> DesugarM Desugared
+desugarObj outermost locals fields asserts = do
+    (hoisted, fields') <- unzip <$> mapM hoistField fields
+    let cFields = map desugarField fields'
+        cAsserts = map (CAssertField . flip desugarAssert (CLit (Bool True))) asserts
+        obj = CObj (cFields <> cAsserts)
+    pure $ case concat hoisted of
+        [] -> obj
+        bs -> CLet bs obj
   where
-    obj = CObj (map desugarField fields' <> map (CAssertField . flip desugarAssert (CLit (Bool True))) asserts)
-
     bnds =
         if outermost
             then ("$", mkVar "self") : locals
@@ -140,8 +157,13 @@ desugarObj outermost locals fields asserts = obj
         [] -> v
         xs -> desugarLet (NE.fromList xs) v
 
-    fields' =
-        (\(EField key val comp v o) -> EField key (f val) comp v o) <$> fields
+    hoistField (EField key val comp vis ovr)
+        | comp && ovr = do
+            kName <- freshName
+            let kVar = mkVar kName
+            pure ([(kName, key)], EField kVar (f val) False vis True)
+        | otherwise =
+            pure ([], EField key (f val) comp vis ovr)
 
 desugarAssert :: Assert Desugared -> Desugared -> Desugared
 desugarAssert (Assert c m) e =
@@ -161,23 +183,16 @@ desugarArrComp expr = foldr f (CArr [expr])
         CComp (ArrC (T.pack var) (e, ifspec)) forspec
 
 desugarField :: EField Desugared -> CField Desugared
-desugarField EField{..} = mkField key value'' visibility
+desugarField EField{..} = mkField key value' visibility
   where
-    -- If the key is computed, use $$key inside value' so it isn't re-evaluated in valueEnv
-    k = if computed then mkVar "$$key" else key
-
     value' =
         if override
             then
                 desugarIfElse
-                    (desugarBinOp In k super)
-                    (desugarBinOp Add (desugarLookup super k) value)
+                    (desugarBinOp In key super)
+                    (desugarBinOp Add (desugarLookup super key) value)
                     value
             else value
-
-    value'' = if computed 
-                 then CLet [("$$key", key)] value' 
-                 else value'
     super = mkVar "super"
 
 -- | ONLY ObjComp requires state to generate a safe `$arr_N` name

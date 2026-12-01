@@ -35,7 +35,7 @@ data EvalError
   | DuplicateKey Text
   | NoSuchKey Text
   | InvalidIndex Text
-  | IndexOutOfBounds Scientific
+  | IndexOutOfBounds Double
   | DivByZero
   | VarNotFound Text
   | UnboundSelf
@@ -44,7 +44,9 @@ data EvalError
   | ExtVarNotFound Text
   | AssertionFailed Text
   | TooManyArgs Int
+  | TooFewArgs Int
   | ParamNotBound Text
+  | ParamAlreadyBound Text
   | BadParam Text
   | StdError Text
   | RuntimeError Text

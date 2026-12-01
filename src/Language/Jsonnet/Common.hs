@@ -27,7 +27,7 @@ data Literal
     = Null
     | Bool Bool
     | String Text
-    | Number Scientific
+    | Number Double
     deriving
         ( Show
         , Eq
