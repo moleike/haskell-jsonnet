@@ -2,7 +2,6 @@
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE StrictData #-}
 {-# LANGUAGE TemplateHaskell #-}
-{-# OPTIONS_GHC -Wno-orphans #-}
 
 {- |
 Module                  : Language.Jsonnet.Core
@@ -33,7 +32,6 @@ module Language.Jsonnet.Core (
     pattern CImp,
     mkField,
     resolve,
-    optimize,
 ) where
 
 import Control.Applicative (asum)
@@ -43,13 +41,10 @@ import Data.Binary (Binary (..))
 import Data.Fix (Fix (Fix), foldFix)
 import Data.List (elemIndex)
 import Data.Maybe (fromMaybe)
-import Data.Text (Text)
 import Data.Typeable (Typeable)
 import GHC.Generics (Generic)
-import Language.Jsonnet.Common (Args (..), BinOp (..), Import, Literal (String), Name, Prim (BinOp, UnyOp), Visibility (..), Arg (..))
+import Language.Jsonnet.Common (Args (..), Import, Literal, Name, Prim, Visibility (..))
 import Language.Jsonnet.Parser.SrcSpan (SrcSpan)
-import Language.Jsonnet.Common qualified as Prim
-import Control.Monad
 
 type Param a = (Name, a)
 
@@ -189,52 +184,3 @@ resolveVar env = \case
     unbound = \case
         "std" -> Std -- std is the only allowed free variable
         free -> Unbound free
-
-optimize :: Core -> Core
-optimize = foldFix $ \case
-    CAppF f (Args [Pos lhs, Pos rhs] strat)
-        | CPrim (BinOp Add) <- stripLoc f
-        , CObj fs1 <- stripLoc lhs
-        , CObj fs2 <- stripLoc rhs
-        , Just merged <- staticMerge fs1 fs2 ->
-            CObj merged
-        | otherwise ->
-            CApp f (Args [Pos lhs, Pos rhs] strat)
-    other -> Fix other
-  where
-    stripLoc (CLoc _ c) = stripLoc c
-    stripLoc c          = c
-
-staticMerge :: [CField Core] -> [CField Core] -> Maybe [CField Core]
-staticMerge fs1 fs2
-    | any fieldUsesSuper fs2 = Nothing
-    | otherwise = do
-        m1 <- traverse asStaticRegular fs1
-        m2 <- traverse asStaticRegular fs2
-        map toCField <$> foldM insertMerge m1 m2
-  where
-    stripLoc (CLoc _ c) = stripLoc c
-    stripLoc c          = c
-
-    asStaticRegular (CRegularField (RegularField k v vis))
-        | CLit (String key) <- stripLoc k = Just (key, (k, v, vis))
-    asStaticRegular _ = Nothing
-
-    toCField (_, (k, v, vis)) = CRegularField (RegularField k v vis)
-
-    insertMerge acc (key, new@(_, _, vis2)) =
-        case lookup key acc of
-            Nothing -> Just (acc ++ [(key, new)])
-            Just (_, _, vis1)
-                | vis2 == Visible || vis1 == vis2 ->
-                    Just (map (\entry@(k', _) -> if k' == key then (key, new) else entry) acc)
-                | otherwise -> Nothing
-
-fieldUsesSuper :: CField Core -> Bool
-fieldUsesSuper = any exprUsesSuper
-  where
-    exprUsesSuper :: Core -> Bool
-    exprUsesSuper = foldFix $ \case
-        CVarF _ Super -> True
-        CPrimF (UnyOp Prim.Super)  -> True
-        other         -> or other
