@@ -176,4 +176,4 @@ benchmark jsonnet-bench
     prettyprinter,
     tasty-bench,
     text
-  ghc-options: -O2 -rtsopts -fmax-forced-spec-args=1024
+  ghc-options: -O2 -rtsopts
