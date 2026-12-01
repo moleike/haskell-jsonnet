@@ -8,7 +8,6 @@
 module Language.Jsonnet.Error where
 
 import Control.Exception
-import Data.Scientific (Scientific)
 import Data.Text (Text)
 import Data.Typeable (Typeable)
 import Data.Void (Void)

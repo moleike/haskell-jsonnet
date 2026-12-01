@@ -15,7 +15,6 @@ import Data.Binary (Binary)
 import Data.Data (Data)
 import Data.Functor.Classes
 import Data.Functor.Classes.Generic
-import Data.Scientific (Scientific)
 import Data.Text (Text)
 import Data.Typeable (Typeable)
 import GHC.Generics (Generic, Generic1)

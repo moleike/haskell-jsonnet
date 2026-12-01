@@ -13,7 +13,6 @@ import Data.Data (Data)
 import Data.Functor.Classes
 import Data.Functor.Classes.Generic
 import Data.List.NonEmpty
-import Data.Scientific (Scientific)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Typeable (Typeable)
