@@ -1,5 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
-
 module Language.Jsonnet.Test.Roundtrip where
 
 import Data.Fix

@@ -37,6 +37,7 @@ common common-extensions
     DerivingVia
     LambdaCase
     RecordWildCards
+    OverloadedStrings
 
 common common-warnings
   ghc-options:

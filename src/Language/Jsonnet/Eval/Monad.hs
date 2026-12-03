@@ -1,4 +1,3 @@
-{-# LANGUAGE OverloadedStrings #-}
 
 {- |
 Module                  : Language.Jsonnet.Eval.Monad
