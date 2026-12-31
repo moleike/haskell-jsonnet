@@ -1,5 +1,3 @@
-{-# LANGUAGE TemplateHaskell #-}
-
 module Language.Jsonnet.Test.Golden where
 
 import Data.ByteString.Lazy qualified as LBS
@@ -9,9 +7,9 @@ import Data.Text.IO qualified as T (readFile)
 import Data.Text.Lazy hiding (Text, show)
 import Data.Text.Lazy.Encoding (encodeUtf8)
 import Language.Jsonnet hiding (extVars)
+import Language.Jsonnet.Marshal (inj)
 import Language.Jsonnet.Pretty (ppJsonIndent, prettyError)
 import Language.Jsonnet.Std.Lib
-import Language.Jsonnet.Value (inj)
 import Prettyprinter (Doc)
 import System.FilePath (replaceExtension, takeDirectory, takeFileName)
 import System.IO.Unsafe (unsafePerformIO)
@@ -20,7 +18,6 @@ import Test.Tasty.Golden (findByExtension, goldenVsString)
 
 render :: (a -> Doc ann) -> a -> LBS.ByteString
 render printer = encodeUtf8 . pack . show . printer
-
 
 run :: FilePath -> Config -> IO LBS.ByteString
 run fp conf = do

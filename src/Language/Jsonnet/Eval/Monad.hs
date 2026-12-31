@@ -1,4 +1,3 @@
-
 {- |
 Module                  : Language.Jsonnet.Eval.Monad
 Copyright               : (c) 2020-2021 Alexandre Moreno
@@ -11,6 +10,7 @@ module Language.Jsonnet.Eval.Monad (
     -- * Monad
     EvalM (..),
     runEvalM,
+    etaEvalM,
 
     -- * Environment & state
     Env (..),
@@ -19,8 +19,6 @@ module Language.Jsonnet.Eval.Monad (
     super,
     std,
     CallStack (..),
-    spans,
-    scopes,
     EvalState (..),
     env,
     baseEnv,
@@ -29,12 +27,6 @@ module Language.Jsonnet.Eval.Monad (
     currentFile,
     loadedModules,
     importer,
-    emptyStack,
-
-    -- * Import plumbing
-    ImportResult (..),
-    Importer (..),
-    ImpKey (..),
 
     -- * Error handling
     throwE,
@@ -44,11 +36,11 @@ module Language.Jsonnet.Eval.Monad (
 
     -- * Environment manipulation
     extendVars,
-    pushVar,
     withBaseEnv,
     withEnv,
     withFieldEnv,
     withObjectEnv,
+    withClosureEnv,
     withCurrentFile,
 
     -- * Call-stack / position tracking
@@ -57,22 +49,18 @@ module Language.Jsonnet.Eval.Monad (
     getBacktrace,
     getLineNum,
     getFileName,
+    ) where
 
-    -- * Import helper
-    fetchImport,
-) where
-
-import Control.Lens (Lens', view, (%~), (&), (.~), (^.))
-import Control.Monad.Catch (SomeException, fromException, throwM, try)
+import Control.Lens (Lens', view, (%~), (&), (.~), (?~), (^.))
+import Control.Monad.Catch (SomeException, fromException, throwM)
 import Control.Monad.Reader
 import Data.IORef (IORef, readIORef, writeIORef)
-import Data.Primitive (SmallArray, newSmallArray)
-import Data.Primitive.SmallArray (runSmallArray)
+import Data.Primitive (SmallArray)
 import Data.Text qualified as T
 import Language.Jsonnet.Common (Backtrace (..), Name, StackFrame (..))
 import Language.Jsonnet.Core (Core)
 import Language.Jsonnet.Error (Error (EvalError), EvalError (..))
-import Language.Jsonnet.Eval.Types
+import Language.Jsonnet.Eval.Types hiding (null)
 import Language.Jsonnet.Parser.SrcSpan (SrcSpan, spanBegin)
 import Text.Megaparsec.Pos (sourceLine, unPos)
 
@@ -111,10 +99,6 @@ extendVars :: SmallArray Value -> EvalM a -> EvalM a
 extendVars arr = localEnv (vars %~ (arr :))
 {-# INLINE extendVars #-}
 
-pushVar :: Value -> EvalM a -> EvalM a
-pushVar v = extendVars (runSmallArray (newSmallArray 1 v))
-{-# INLINE pushVar #-}
-
 withBaseEnv :: EvalM a -> EvalM a
 withBaseEnv = localState (\st -> st & env .~ (st ^. baseEnv))
 {-# INLINE withBaseEnv #-}
@@ -124,8 +108,7 @@ withEnv e = localEnv (const e)
 {-# INLINE withEnv #-}
 
 withObjectEnv :: Value -> Maybe Object -> EvalM a -> EvalM a
-withObjectEnv selfVal sup =
-    localEnv $ (self .~ Just selfVal) . (super .~ sup)
+withObjectEnv selfVal sup = localEnv $ (self ?~ selfVal) . (super .~ sup)
 {-# INLINE withObjectEnv #-}
 
 withFieldEnv :: Env -> EvalM a -> EvalM a
@@ -133,6 +116,11 @@ withFieldEnv lexEnv =
     localEnv $ \cur ->
         lexEnv & self .~ (cur ^. self) & super .~ (cur ^. super)
 {-# INLINE withFieldEnv #-}
+
+withClosureEnv :: Env -> SmallArray Value -> EvalM a -> EvalM a
+withClosureEnv lexEnv arr =
+    localEnv $ const (lexEnv & vars %~ (arr :))
+{-# INLINE withClosureEnv #-}
 
 withCurrentFile :: FilePath -> EvalM a -> EvalM a
 withCurrentFile fp = localState (currentFile .~ fp)
@@ -156,32 +144,34 @@ withRef l f action = do
     pure res
 {-# INLINE withRef #-}
 
-pushStackFrame :: (Name, Maybe SrcSpan) -> EvalM a -> EvalM a
-pushStackFrame (name, sp) =
-    withRef callStack $ \(CallStack sps scs) ->
-        CallStack (sp : sps) (name : scs)
-
 withCurrentPos :: SrcSpan -> EvalM a -> EvalM a
-withCurrentPos sp = withRef currentPos (const (Just sp))
+withCurrentPos sp = withRef currentPos (const sp)
+
+pushStackFrame :: Name -> SrcSpan -> EvalM a -> EvalM a
+pushStackFrame name sp = withRef callStack (CallFrame name sp)
 
 getBacktrace :: EvalM (Backtrace Core)
 getBacktrace = do
-    mPos <- readRef currentPos
-    CallStack sps scs <- readRef callStack
-    pure $ Backtrace $ case sequence (mPos : sps) of
-        Just sps' -> zipWith StackFrame scs sps'
-        Nothing -> maybe [] (\pos -> [StackFrame "top-level" pos]) mPos
+    pos <- readRef currentPos
+    cs <- readRef callStack
+    pure $ Backtrace (go pos cs)
+  where
+    go curPos EmptyStack
+        | curPos == mempty = []
+        | otherwise = [StackFrame "top-level" curPos]
+    go curPos (CallFrame name callSitePos rest)
+        | curPos == mempty = go callSitePos rest
+        | otherwise = StackFrame name curPos : go callSitePos rest
+
+toMaybeSpan :: SrcSpan -> Maybe SrcSpan
+toMaybeSpan sp
+    | sp == mempty = Nothing
+    | otherwise = Just sp
 
 getLineNum :: EvalM (Maybe Int)
 getLineNum = do
     mPos <- readRef currentPos
-    pure (unPos . sourceLine . spanBegin <$> mPos)
+    pure (unPos . sourceLine . spanBegin <$> toMaybeSpan mPos)
 
 getFileName :: EvalM FilePath
 getFileName = view currentFile
-
-fetchImport :: String -> EvalM ImportResult
-fetchImport path = do
-    cf <- view currentFile
-    Importer resolve <- view importer
-    either throwE pure =<< liftIO (try (resolve cf path))

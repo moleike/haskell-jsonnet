@@ -44,6 +44,7 @@ data EvalError
   | AssertionFailed Text
   | TooManyArgs Int
   | TooFewArgs Int
+  | MissingArg Text
   | ParamNotBound Text
   | ParamAlreadyBound Text
   | BadParam Text

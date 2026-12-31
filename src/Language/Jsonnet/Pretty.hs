@@ -38,7 +38,7 @@ import Text.Megaparsec.Error (errorBundlePretty)
 import Text.Megaparsec.Pos
 
 (<$$>) :: Doc ann -> Doc ann -> Doc ann
-(<$$>) = \x y -> vcat [x, y]
+(<$$>) x y = vcat [x, y]
 
 -- reserved keywords
 pnull
@@ -88,7 +88,7 @@ ppNumber d
     e = base10Exponent s
 
 ppJsonIndent :: Int -> JSON.Value -> Doc ann
-ppJsonIndent indentLevel = ppJson False indentLevel
+ppJsonIndent = ppJson False
 
 ppJsonCompact :: JSON.Value -> Doc ann
 ppJsonCompact = ppJson True 0

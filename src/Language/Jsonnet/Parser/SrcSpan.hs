@@ -15,7 +15,9 @@ import Data.Binary (Binary)
 import Data.Data
 import Data.Function (on)
 import GHC.Generics (Generic)
-import Text.Megaparsec.Pos (Pos, SourcePos (..))
+import Text.Megaparsec.Pos (Pos, SourcePos (..), initialPos)
+import Data.Semigroup (Semigroup (..))
+
 
 data SrcSpan = SrcSpan
   { spanBegin :: SourcePos,
@@ -39,6 +41,13 @@ instance Binary SrcSpan
 
 instance Semigroup SrcSpan where
   s1 <> s2 = SrcSpan ((min `on` spanBegin) s1 s2) ((max `on` spanEnd) s1 s2)
+  {-# INLINE (<>) #-}
+  
+instance Monoid SrcSpan where
+    mempty = SrcSpan
+        { spanBegin = initialPos "\0"
+        , spanEnd   = initialPos "\0"
+        }
 
 class HasSrcSpan a where
   srcSpan :: a -> SrcSpan

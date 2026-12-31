@@ -1,5 +1,3 @@
-{-# LANGUAGE TemplateHaskell #-}
-
 {- |
 Module                  : Language.Jsonnet
 Copyright               : (c) 2020-2021 Alexandre Moreno
@@ -22,12 +20,12 @@ module Language.Jsonnet (
     ExtVarContent (..),
     interpretExtVar,
     constructExtVars,
+    std,
 )
 where
 
 import Control.Monad (filterM, (<=<), (>=>))
-import Control.Monad.Catch (MonadCatch, MonadMask, MonadThrow, handle, throwM, try)
-import Control.Monad.Fix (MonadFix)
+import Control.Monad.Catch (handle, throwM, try)
 import Control.Monad.Reader
 import Data.Aeson qualified as JSON
 import Data.ByteString qualified as BS
@@ -38,13 +36,9 @@ import Language.Jsonnet.Compiler
 import Language.Jsonnet.Core
 import Language.Jsonnet.Error
 import Language.Jsonnet.Eval
-import Language.Jsonnet.Eval.Monad
-    ( EvalM,
-      Importer(Importer),
-      ImportResult(ImportResult),
-      Env(Env),
-      runEvalM,
-      asEvalError )
+import Language.Jsonnet.Eval.Monad (Env (Env), EvalM, asEvalError, runEvalM)
+import Language.Jsonnet.Import
+import Language.Jsonnet.Marshal (proj)
 import Language.Jsonnet.Pretty (prettyError)
 import Language.Jsonnet.Std
 import Language.Jsonnet.Value
@@ -54,21 +48,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.FilePath.Posix (isAbsolute)
 import System.IO.Error (tryIOError)
 
-newtype JsonnetM a = JsonnetM
-    { unJsonnetM :: ReaderT Config IO a
-    }
-    deriving newtype
-        ( Functor
-        , Applicative
-        , Monad
-        , MonadIO
-        , MonadFix
-        , MonadReader Config
-        , MonadThrow
-        , MonadCatch
-        , MonadMask
-        , MonadFail
-        )
+type JsonnetM = ReaderT Config IO
 
 data Config = Config
     { fname :: FilePath
@@ -85,18 +65,18 @@ defaultConfig =
         , userFuncs = mempty
         , jpaths = mempty
         }
-  
+
 mkImporter :: Config -> Importer
 mkImporter = Importer . resolveImportPath . jpaths
 
 runEval :: EvalM a -> JsonnetM a
 runEval prog = do
-    env <- Env mempty Nothing Nothing <$> mkStdlib
+    env <- Env mempty Nothing Nothing <$> std
     run <- asks (runEvalM <$> fname <*> mkImporter)
     liftIO $ run env prog
 
 runJsonnetM :: Config -> JsonnetM a -> IO (Either Error a)
-runJsonnetM conf = try . (`runReaderT` conf) . unJsonnetM
+runJsonnetM conf = try . (`runReaderT` conf)
 
 interpret :: Config -> Text -> IO (Either Error JSON.Value)
 interpret conf = runJsonnetM conf . (compile >=> evaluate)
@@ -108,8 +88,8 @@ evaluate = runEval . manifest
 compile :: Text -> JsonnetM Core
 compile inp = asks fname >>= flip compileThrow inp
 
-mkStdlib :: JsonnetM Value
-mkStdlib = asks (mkStdEnv <$> extVars <*> userFuncs) >>= runReaderT stdlib
+std :: JsonnetM Value
+std = asks (mkStdEnv <$> extVars <*> userFuncs) >>= runReaderT mkStdLib
 
 manifest :: Core -> EvalM JSON.Value
 manifest = handle asEvalError . rnf >=> proj

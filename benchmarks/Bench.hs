@@ -11,6 +11,7 @@ import Language.Jsonnet.Syntax.Annotated (Expr)
 import Language.Jsonnet.TH.QQ
 import Prettyprinter (Doc)
 import Test.Tasty.Bench
+import Language.Jsonnet.Annotate (forget)
 
 render :: (a -> Doc ann) -> a -> LBS.ByteString
 render printer = encodeUtf8 . pack . show . printer
@@ -28,6 +29,7 @@ main =
             [ bench "bench01" $ nfAppIO eval bench01
             , bench "bench02" $ nfAppIO eval bench02
             , bench "bench03" $ nfAppIO eval bench03
+            , bench "flattenArrays" $ nfAppIO eval benchFlattenArrays
             ]
         , bgroup
             "caching"
@@ -41,6 +43,12 @@ main =
             , bench "bench09" $ nfAppIO eval bench09
             ]
         ]
+
+benchFlattenArrays :: Expr
+benchFlattenArrays =
+    [jsonnet|
+    std.flattenArrays(std.makeArray(5000, function(i) [i, i + 1, i + 2, i + 3]))
+  |]
 
 bench01 :: Expr
 bench01 =

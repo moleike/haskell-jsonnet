@@ -11,25 +11,26 @@
     flake-utils.lib.eachDefaultSystem (system: let
 
       pkgs = nixpkgs.legacyPackages.${system};
-
       hspkgs = pkgs.haskellPackages;
+      hslib = pkgs.haskell.lib.compose;
 
       cabalOnly = pkgs.lib.sourceFilesBySuffices ./. [ ".cabal" ];
 
       jsonnetPkg = hspkgs.callCabal2nix "jsonnet" cabalOnly {};
 
-      jsonnet = jsonnetPkg.overrideAttrs (oldAttrs: {
+      jsonnet = hslib.overrideCabal {
         src = pkgs.lib.cleanSource ./.;
-      });
+        mainProgram = "hs-jsonnet";
+      } jsonnetPkg;
 
       ghc = hspkgs.ghcWithHoogle (p: jsonnet.buildInputs);
       # wasmPkgs = ghc-wasm-meta.packages.${system};
     in {
 
-      packages.default = jsonnet;
+      packages.default = hslib.justStaticExecutables jsonnet;
 
       devShells.default = pkgs.mkShell {
-        inputsFrom = [ self.packages.${system}.default ];
+        inputsFrom = [ jsonnet ];
 
         nativeBuildInputs = [
           ghc

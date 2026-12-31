@@ -1,7 +1,8 @@
-{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedLists #-}
 {-# LANGUAGE StrictData #-}
-{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TupleSections #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# OPTIONS_GHC -Wno-orphans #-}
 
 {- |
 Module      : Language.Jsonnet.Object
@@ -20,8 +21,8 @@ module Language.Jsonnet.Object (
     layers,
     null,
     assertField,
-    mkBaseObject,
-    mkSingletonObject,
+    fromList,
+    mkSingleton,
 
     -- * Query functions
     isVisible,
@@ -37,6 +38,7 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as H
 import Data.List qualified as L
 import Data.Text (Text)
+import GHC.Exts qualified as Exts
 import Language.Jsonnet.Common (Visibility (..))
 import Language.Jsonnet.Eval.Types (
     Field (..),
@@ -45,11 +47,19 @@ import Language.Jsonnet.Eval.Types (
     fieldVal,
     fieldVis,
     layers,
-    null,
     mkBaseObject,
-    mkSingletonObject,
+    mkSingleton,
+    null,
  )
 import Prelude hiding (null)
+
+instance Exts.IsList Object where
+    type Item Object = (Text, Field)
+    fromList = fromList
+    toList = H.toList . flattenFields
+
+fromList :: [(Text, Field)] -> Object
+fromList = mkBaseObject . H.fromList
 
 isVisible :: Field -> Bool
 isVisible f = view fieldVis f /= Hidden && not (view assertField f)
@@ -57,7 +67,8 @@ isVisible f = view fieldVis f /= Hidden && not (view assertField f)
 filterKeys :: (Field -> Bool) -> Object -> [Text]
 filterKeys _ Empty = []
 filterKeys p (Singleton k f) = [k | p f]
-filterKeys p obj = L.sort [k | (k, f) <- H.toList (flattenFields obj), p f]
+filterKeys p obj =
+    L.sort $ H.foldrWithKey (\k f ks -> if p f then k : ks else ks) [] (flattenFields obj)
 
 allKeys, visibleKeys, regularKeys, assertionKeys :: Object -> [Text]
 allKeys = filterKeys (const True)

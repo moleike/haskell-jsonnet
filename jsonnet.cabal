@@ -57,6 +57,7 @@ common common-deps
     megaparsec >=9.5 && <9.9,
     prettyprinter >=1.7.2 && <1.8,
     text >=2.1.2 && <2.2,
+    hashable,
 
 library
   import:
@@ -87,6 +88,9 @@ library
     Language.Jsonnet.TH.QQ
     Language.Jsonnet.Value
     Language.Jsonnet.Object
+    Language.Jsonnet.Marshal
+    Language.Jsonnet.FFI
+    Language.Jsonnet.Import
 
   autogen-modules: Paths_jsonnet
   other-modules:   Paths_jsonnet
@@ -162,7 +166,7 @@ benchmark jsonnet-bench
   main-is:        Bench.hs
   type:           exitcode-stdio-1.0
   hs-source-dirs: benchmarks
-  ghc-options: -O2 -rtsopts
+  ghc-options: -O2 -rtsopts -finfo-table-map -fdistinct-constructor-tables
   build-depends:
     jsonnet,
     tasty-bench >=0.3 && <0.6,

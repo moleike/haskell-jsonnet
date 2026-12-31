@@ -40,7 +40,6 @@ import Data.Binary (Binary (..))
 import Data.Fix (Fix (Fix), foldFix)
 import Data.List (elemIndex)
 import Data.Maybe (fromMaybe)
-import Data.Typeable (Typeable)
 import GHC.Generics (Generic)
 import Language.Jsonnet.Common (Args (..), Import, Literal, Name, Prim, Visibility (..))
 import Language.Jsonnet.Parser.SrcSpan (SrcSpan)
@@ -80,7 +79,7 @@ data Comp a
     = ArrC Name (a, [a])
     | ObjC Name (CField a, [a])
     deriving stock
-        (Show, Typeable, Generic, Functor, Foldable, Traversable)
+        (Show, Generic, Functor, Foldable, Traversable)
     deriving anyclass (Binary)
 
 data CoreF v a
@@ -96,7 +95,7 @@ data CoreF v a
     | CCompF (Comp a) a
     | CImpF Import FilePath
     deriving stock
-        (Show, Typeable, Generic, Functor, Foldable, Traversable)
+        (Show, Generic, Functor, Foldable, Traversable)
     deriving anyclass (Binary)
 
 $(deriveBifunctor ''CoreF)

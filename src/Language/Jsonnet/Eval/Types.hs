@@ -1,4 +1,6 @@
 {-# LANGUAGE ConstraintKinds #-}
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE RoleAnnotations #-}
@@ -16,7 +18,8 @@ Portability : non-portable
 -}
 module Language.Jsonnet.Eval.Types where
 
-import Control.Lens (makeLenses, (&), (.~), (^.))
+import Control.Lens (makeClassy, makeLenses, (&), (.~), (^.))
+import Control.Monad ((<$!>))
 import Control.Monad.Catch (MonadCatch, MonadMask, MonadThrow)
 import Control.Monad.Fix (MonadFix)
 import Control.Monad.IO.Class (MonadIO, liftIO)
@@ -24,11 +27,13 @@ import Control.Monad.Reader (MonadReader, ReaderT (..))
 import Data.ByteString (ByteString)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as H
+import Data.Hashable
 import Data.IORef (IORef, newIORef)
 import Data.Map (Map)
 import Data.Primitive.SmallArray (SmallArray)
 import Data.Text (Text)
 import Data.Vector (Vector)
+import GHC.Exts (oneShot)
 import GHC.Generics (Generic)
 import Language.Jsonnet.Common (Arg, Import, Name, Visibility (..))
 import Language.Jsonnet.Parser.SrcSpan (SrcSpan)
@@ -40,13 +45,17 @@ data Env = Env
     , _std :: Value
     }
 
--- | Simulated call-stack for error reporting.
-data CallStack = CallStack
-    { _spans :: [Maybe SrcSpan]
-    -- ^ source location of call-sites
-    , _scopes :: [Name]
-    -- ^ names of called functions
-    }
+data CallStack
+    = EmptyStack
+    | CallFrame Name SrcSpan CallStack
+
+instance Semigroup CallStack where
+    EmptyStack <> r = r
+    l <> EmptyStack = l
+    CallFrame name sp rest <> r = CallFrame name sp (rest <> r)
+
+instance Monoid CallStack where
+    mempty = EmptyStack
 
 data ImportResult = ImportResult
     { foundAt :: FilePath
@@ -56,24 +65,21 @@ data ImportResult = ImportResult
 newtype Importer = Importer
     {runImporter :: FilePath -> String -> IO ImportResult}
 
-data ImpKey = ImpKey !Import !FilePath
+data ImpKey = ImpKey Import FilePath
     deriving (Eq, Ord)
+
+data EvalCtx = EvalCtx
+    { _baseEnv :: Env
+    , _callStack :: IORef CallStack
+    , _currentPos :: IORef SrcSpan
+    , _currentFile :: FilePath
+    , _loadedModules :: IORef (Map ImpKey Value)
+    , _importer :: Importer
+    }
 
 data EvalState = EvalState
     { _env :: Env
-    -- ^ binding local variables to their values
-    , _baseEnv :: Env
-    -- ^ pristine context with only std
-    , _callStack :: IORef CallStack
-    -- ^ call-stack simulation
-    , _currentPos :: IORef (Maybe SrcSpan)
-    -- ^ source span of expression being evaluated
-    , _currentFile :: FilePath
-    -- ^ current file being evaluated
-    , _loadedModules :: IORef (Map ImpKey Value)
-    -- ^ memoisation of imports
-    , _importer :: Importer
-    -- ^ resolves import paths
+    , _ctx :: EvalCtx
     }
 
 newtype EvalM a = EvalM
@@ -92,14 +98,21 @@ newtype EvalM a = EvalM
         , MonadFix
         )
 
+etaEvalM :: EvalM a -> EvalM a
+etaEvalM (EvalM (ReaderT f)) = EvalM (ReaderT (oneShot (\ !st -> f st)))
+{-# INLINE etaEvalM #-}
+
+data CacheKey = CacheKey Int Text
+    deriving (Eq, Generic, Hashable)
+
 -- | Per-object memoisation table: keyed by (inheritance-depth, field-name).
-newtype Cache = Cache (IORef (HashMap (Int, Text) (IORef Value)))
+newtype Cache = Cache (IORef (HashMap CacheKey (IORef Value)))
 
 data Value
     = VNull
     | VBool Bool
     | VStr Text
-    | VNum Double
+    | VNum {-# UNPACK #-} Double
     | VObj Object Cache
     | VArr (Vector Value)
     | VFun Int ([Arg Value] -> EvalM Value)
@@ -108,7 +121,7 @@ data Value
     | VBlackhole
 
 mkIndirV :: (MonadIO m) => Value -> m Value
-mkIndirV v@VThunk{} = VIndir <$> liftIO (newIORef v)
+mkIndirV v@VThunk{} = VIndir <$!> liftIO (newIORef v)
 mkIndirV v = pure v
 {-# INLINE mkIndirV #-}
 
@@ -117,11 +130,11 @@ mkThunk = VThunk
 {-# INLINE mkThunk #-}
 
 newCache :: (MonadIO m) => m Cache
-newCache = Cache <$> liftIO (newIORef H.empty)
+newCache = Cache <$!> liftIO (newIORef H.empty)
 {-# INLINE newCache #-}
 
 mkObj :: (MonadIO m) => Object -> m Value
-mkObj o = VObj o <$> newCache
+mkObj o = VObj o <$!> newCache
 {-# INLINE mkObj #-}
 
 emptyObject :: (MonadIO m, Monoid Object) => m Value
@@ -175,30 +188,23 @@ mkBaseObject m = case H.size m of
     _ -> Base m
 {-# INLINE mkBaseObject #-}
 
-mkSingletonObject :: Text -> Field -> Object
-mkSingletonObject = Singleton
-{-# INLINE mkSingletonObject #-}
+mkSingleton :: Text -> Field -> Object
+mkSingleton = Singleton
+{-# INLINE mkSingleton #-}
 
 runEvalM :: FilePath -> Importer -> Env -> EvalM a -> IO a
 runEvalM fp importer' env' act = do
     mods <- newIORef mempty
-    cs <- newIORef emptyStack
-    pos <- newIORef Nothing
-    let st =
-            EvalState
-                { _env = env'
-                , _baseEnv = env'
-                , _callStack = cs
-                , _currentPos = pos
-                , _currentFile = fp
-                , _loadedModules = mods
-                , _importer = importer'
-                }
-    runReaderT (unEval act) st
-
-emptyStack :: CallStack
-emptyStack = CallStack{_spans = [], _scopes = ["top-level"]}
+    cs <- newIORef mempty
+    pos <- newIORef mempty
+    let ctx' = EvalCtx env' cs pos fp mods importer'
+    runReaderT (unEval act) (EvalState env' ctx')
 
 makeLenses ''Env
 makeLenses ''CallStack
+makeClassy ''EvalCtx
 makeLenses ''EvalState
+
+instance HasEvalCtx EvalState where
+    evalCtx = ctx
+    {-# INLINE evalCtx #-}

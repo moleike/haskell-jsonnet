@@ -28,6 +28,7 @@ import Language.Jsonnet.Error
 import Language.Jsonnet.Parser.SrcSpan
 import Language.Jsonnet.Pretty (prettyEvalError)
 import Language.Jsonnet.Syntax
+import Control.Monad (mapAndUnzipM)
 
 type DesugarM = State Int
 
@@ -137,7 +138,7 @@ desugarUnyOp op e = CApp (CPrim (UnyOp op)) (Args [Pos e] Strict)
 
 desugarObj :: Bool -> [(String, Desugared)] -> [EField Desugared] -> [Assert Desugared] -> DesugarM Desugared
 desugarObj outermost locals fields asserts = do
-    (hoisted, fields') <- unzip <$> mapM hoistField fields
+    (hoisted, fields') <- mapAndUnzipM hoistField fields
     let cFields = map desugarField fields'
         cAsserts = map (CAssertField . flip desugarAssert (CLit (Bool True))) asserts
         obj = CObj (cFields <> cAsserts)
@@ -232,15 +233,13 @@ stdFunc f =
         )
 
 desugarFun :: [(String, Maybe Desugared)] -> Desugared -> Desugared
-desugarFun ps e =
-    CLam
+desugarFun ps = CLam
         ( fmap
             ( \(n, a) ->
                 (T.pack n, fromMaybe (errNotBound n) a)
             )
             ps
         )
-        e
   where
     errNotBound n =
         desugarErr $
@@ -252,9 +251,7 @@ desugarFun ps e =
                     )
 
 desugarLet :: NonEmpty (String, Desugared) -> Desugared -> Desugared
-desugarLet bnds e =
-    CLet
+desugarLet bnds = CLet
         ( toList
             (fmap (first T.pack) bnds)
         )
-        e

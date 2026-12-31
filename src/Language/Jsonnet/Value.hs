@@ -1,11 +1,6 @@
-{-# LANGUAGE AllowAmbiguousTypes #-}
-{-# LANGUAGE ConstraintKinds #-}
-{-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StrictData #-}
-{-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeApplications #-}
-{-# LANGUAGE UndecidableInstances #-}
 
 {- |
 Module      : Language.Jsonnet.Value
@@ -17,7 +12,7 @@ Portability : non-portable
 -}
 module Language.Jsonnet.Value (
     -- * Re-exported from Eval.Types
-    Value (VNull, VBool, VStr, VNum, VObj, VArr, VFun),
+    Value (..),
     Cache,
 
     -- * Smart constructors & evaluation
@@ -25,11 +20,9 @@ module Language.Jsonnet.Value (
     emptyObject,
     mkIndirV,
     mkThunk,
-    mkFun,
     forceWHNF,
-    force,
-    liftF,
-    liftF2,
+    alignArgs,
+    splitArgs,
 
     -- * Operations
     objectLookup,
@@ -37,46 +30,38 @@ module Language.Jsonnet.Value (
     equals,
     primitiveEquals,
     compare,
-    toString,
     showTy,
-    doubleToIntegral,
-    isIntegral,
+    expect,
     throwTypeMismatch,
 
-    -- * Typeclasses
-    Inj (..),
-    Proj (..),
-    HasValue,
-    Arity (..),
+    -- * Numeric helpers
+    isFinite,
+    exactIntegral,
+    doubleToIntegral,
+    isIntegral,
 ) where
 
-import Control.Lens (Prism', makePrisms, matching, prism', review, (^.))
-import Control.Monad (forM, (>=>), (<$!>))
+import Control.Lens (Traversal, mapAccumLOf, (^.))
+import Control.Monad (foldM, unless, (>=>))
 import Control.Monad.IO.Class (MonadIO (..))
-import Data.Aeson qualified as JSON
-import Data.Aeson.KeyMap qualified as KeyMap
-import Data.ByteString (ByteString)
-import Data.HashMap.Strict (HashMap)
+import Data.Bifunctor (first)
+import Data.Functor.Const (Const (..))
 import Data.HashMap.Strict qualified as H
 import Data.HashSet qualified as HS
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.Scientific (Scientific, fromFloatDigits, toRealFloat)
+import Data.Int (Int64)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.Encoding (decodeUtf8, encodeUtf8)
-import Data.Vector (Vector)
 import Data.Vector qualified as V
-import Language.Jsonnet.Common (Arg (..), Visibility (..))
+import Language.Jsonnet.Common (Arg (..), Name)
 import Language.Jsonnet.Error (EvalError (..))
 import Language.Jsonnet.Eval.Monad
 import Language.Jsonnet.Eval.Types
 import Language.Jsonnet.Object qualified as Object
-import Language.Jsonnet.Pretty (ppJsonCompact)
-import Data.Int (Int64)
 import Prelude hiding (compare)
 import Prelude qualified as P
+import Data.Traversable (mapAccumL)
 
-makePrisms ''Value
 
 expect :: Text -> Value -> EvalError
 expect expected actual = TypeMismatch expected (showTy actual)
@@ -126,18 +111,6 @@ isIntegral d =
     not (isNaN d || isInfinite d)
         && (abs d >= 4503599627370496 || fromIntegral (truncate d :: Int64) == d)
 
-_Integer :: Prism' Value Integer
-_Integer = _VNum . prism' fromIntegral (\d -> if isFinite d then exactIntegral d else Nothing)
-{-# INLINE _Integer #-}
-
-_Integral :: forall a. (Integral a, Bounded a) => Prism' Value a
-_Integral = _VNum . prism' fromIntegral doubleToIntegral
-{-# INLINE _Integral #-}
-
-_Scientific :: Prism' Value Scientific
-_Scientific = _VNum . prism' toRealFloat (\d -> if isFinite d then Just (fromFloatDigits d) else Nothing)
-{-# INLINE _Scientific #-}
-
 forceWHNF :: Value -> EvalM Value
 forceWHNF = \case
     VIndir ref -> memoize ref
@@ -157,7 +130,7 @@ memoize ref =
 
 memoizeLookup :: Cache -> Int -> Text -> EvalM Value -> EvalM Value
 memoizeLookup (Cache ref) !depth key compute = do
-    let !k = (depth, key)
+    let !k = CacheKey depth key
     m <- liftIO (readIORef ref)
     cell <- case H.lookup k m of
         Just c -> pure c
@@ -167,23 +140,31 @@ memoizeLookup (Cache ref) !depth key compute = do
             pure c
     memoize cell
 
-mkFun :: Int -> (Value -> EvalM Value) -> Value
-mkFun !n g = VFun n go
+splitArgs :: [Arg a] -> EvalM ([a], H.HashMap Name a)
+splitArgs (Pos v : rest) = first (v :) <$> splitArgs rest
+splitArgs named = ([],) <$> foldM insert H.empty [(T.pack raw, v) | Named raw v <- named]
   where
-    go (Named k _ : _) = throwE (BadParam (T.pack k))
-    go args | length args < n = throwE (TooFewArgs n)
-    go [] = throwE (TooFewArgs n)
-    go [Pos x] = g x >>= forceWHNF
-    go (Pos x : rest) =
-        g x >>= forceWHNF >>= \case
-            VFun _ k -> k rest
-            v -> throwTypeMismatch "function" v
+    insert !m (k, v)
+        | T.null k = throwE (BadParam k)
+        | H.member k m = throwE (ParamAlreadyBound k)
+        | otherwise = pure (H.insert k v m)
 
-toString :: Value -> EvalM Text
-toString =
-    forceWHNF >=> \case
-        VStr s -> pure s
-        v -> T.show . ppJsonCompact <$> proj @JSON.Value v
+alignArgs :: (Traversable f) => f Name -> [Arg a] -> EvalM (f (Maybe a))
+alignArgs params args = do
+    (pos, named) <- splitArgs args
+    let ((remPos, remNamed), aligned) = mapAccumL match (pos, named) params
+    unless (P.null remPos) $
+        throwE (TooManyArgs (length params))
+    case H.keys remNamed of
+        [] -> pure aligned
+        k : _ ->
+            throwE $
+                if k `elem` params
+                    then ParamAlreadyBound k
+                    else BadParam k
+  where
+    match (v : vs, m) _ = ((vs, m), Just v)
+    match ([], m) name = (([], H.delete name m), H.lookup name m)
 
 showTy :: Value -> Text
 showTy = \case
@@ -241,10 +222,11 @@ equals e1 e2 = do
     checkAssertions :: Value -> Object -> EvalM Bool
     checkAssertions selfVal obj =
         allM
-            ( \k ->
-                objectLookup selfVal k >>= \case
-                    VBool b -> pure b
-                    _ -> pure True
+            ( objectLookup selfVal
+                >=> ( \case
+                        VBool b -> pure b
+                        _ -> pure True
+                    )
             )
             (Object.assertionKeys obj)
 
@@ -252,8 +234,8 @@ compare :: Value -> Value -> EvalM Ordering
 compare (VNum a) (VNum b) = pure (P.compare a b)
 compare (VStr a) (VStr b) = pure (P.compare a b)
 compare (VArr a) (VArr b) = do
-    as <- mapM proj (V.toList a)
-    bs <- mapM proj (V.toList b)
+    as <- mapM forceWHNF (V.toList a)
+    bs <- mapM forceWHNF (V.toList b)
     go as bs
   where
     go [] [] = pure EQ
@@ -268,187 +250,3 @@ compare v1 _ = throwTypeMismatch "number, string, or array" v1
 
 allM :: (Monad m, Foldable t) => (a -> m Bool) -> t a -> m Bool
 allM p = foldr (\x acc -> p x >>= \b -> if b then acc else pure False) (pure True)
-
-force :: Prism' Value a -> Value -> EvalM (Either Value a)
-force p = fmap (matching p) . forceWHNF
-{-# INLINE force #-}
-
--- ---------------------------------------------------------------------------
--- Inj / Proj type classes
--- ---------------------------------------------------------------------------
-
-class Inj a where
-    inj :: a -> Value
-
-class Proj a where
-    proj :: Value -> EvalM a
-
-type HasValue a = (Inj a, Proj a)
-
-instance Inj Value where
-    inj = id
-    {-# INLINE inj #-}
-instance Proj Value where
-    proj = forceWHNF
-    {-# INLINE proj #-}
-
-instance Inj Bool where
-    inj = VBool
-    {-# INLINE inj #-}
-instance Proj Bool where
-    proj v = force _VBool v <?> expect "bool"
-    {-# INLINE proj #-}
-
-instance Inj Text where
-    inj = VStr
-    {-# INLINE inj #-}
-instance Proj Text where
-    proj v = force _VStr v <?> expect "string"
-    {-# INLINE proj #-}
-
-instance {-# OVERLAPPING #-} Inj [Char] where
-    inj = VStr . T.pack
-    {-# INLINE inj #-}
-instance {-# OVERLAPPING #-} Proj [Char] where
-    proj = fmap T.unpack . proj
-    {-# INLINE proj #-}
-
-instance Inj ByteString where
-    inj = VStr . decodeUtf8
-    {-# INLINE inj #-}
-instance Proj ByteString where
-    proj = fmap encodeUtf8 . proj
-    {-# INLINE proj #-}
-
-instance Inj Double where
-    inj = VNum
-    {-# INLINE inj #-}
-instance Proj Double where
-    proj v = force _VNum v <?> expect "number"
-    {-# INLINE proj #-}
-
-instance Inj Scientific where
-    inj = review _Scientific
-    {-# INLINE inj #-}
-instance Proj Scientific where
-    proj v = force _Scientific v <?> expect "number"
-    {-# INLINE proj #-}
-
-instance Inj Integer where
-    inj = review _Integer
-    {-# INLINE inj #-}
-instance Proj Integer where
-    proj v = force _Integer v <?> expect "integer"
-    {-# INLINE proj #-}
-
-instance {-# OVERLAPPABLE #-} (Integral a, Bounded a) => Inj a where
-    inj = review _Integral
-    {-# INLINE inj #-}
-instance {-# OVERLAPPABLE #-} (Integral a, Bounded a) => Proj a where
-    proj v = force _Integral v <?> expect "integer"
-    {-# INLINE proj #-}
-
-instance (Inj a) => Inj (Maybe a) where
-    inj = maybe VNull inj
-    {-# INLINE inj #-}
-instance (Proj a) => Proj (Maybe a) where
-    proj =
-        forceWHNF >=> \case
-            VNull -> pure Nothing
-            v -> Just <$> proj v
-
-instance Inj Object where
-    inj = VThunk . mkObj
-    {-# INLINE inj #-}
-instance Proj Object where
-    proj v = fst <$> (force _VObj v <?> expect "object")
-    {-# INLINE proj #-}
-
-instance (Inj a) => Inj (Vector a) where
-    inj = VArr . fmap inj
-    {-# INLINE inj #-}
-instance (Proj a) => Proj (Vector a) where
-    proj v = (force _VArr v <?> expect "array") >>= V.mapM proj
-    {-# INLINE proj #-}
-
-instance {-# OVERLAPPABLE #-} (Inj a) => Inj [a] where
-    inj = VArr . V.fromList . map inj
-    {-# INLINE inj #-}
-instance {-# OVERLAPPABLE #-} (Proj a) => Proj [a] where
-    proj v = (force _VArr v <?> expect "array") >>= traverse proj . V.toList
-    {-# INLINE proj #-}
-
-instance (Inj a) => Inj (HashMap Text a) where
-    inj = VThunk . mkObj . mkBaseObject . H.map (\v -> Field (inj v) Visible False)
-
-instance (Proj a) => Proj (HashMap Text a) where
-    proj =
-        forceWHNF >=> \case
-            v@(VObj obj _) -> do
-                pairs <- forM (Object.visibleKeys obj) $ \k -> do
-                    val <- proj =<< objectLookup v k
-                    pure (k, val)
-                pure (H.fromList pairs)
-            v -> throwTypeMismatch "object" v
-
-instance (Inj a) => Inj (EvalM a) where
-    inj = VThunk . fmap inj
-    {-# INLINE inj #-}
-
-class Arity a where
-    arityOf :: Int
-
-instance {-# OVERLAPPABLE #-} Arity a where
-    arityOf = 0
-    {-# INLINE arityOf #-}
-
-instance (Arity b) => Arity (a -> b) where
-    arityOf = 1 + arityOf @b
-    {-# INLINE arityOf #-}
-
-instance (Proj a, Inj r, Arity (a -> r)) => Inj (a -> r) where
-    inj f = mkFun (arityOf @(a -> r)) (fmap (inj . f) . proj)
-    {-# INLINE inj #-}
-
-instance (Inj a, Proj b) => Proj (a -> EvalM b) where
-    proj v = do
-        (_, f) <- force _VFun v <?> expect "function"
-        pure (\x -> f [Pos (inj x)] >>= proj)
-    {-# INLINE proj #-}
-
-instance (Inj a) => Inj (KeyMap.KeyMap a) where
-    inj = inj . KeyMap.toHashMapText
-    {-# INLINE inj #-}
-
-instance (Proj a) => Proj (KeyMap.KeyMap a) where
-    proj = fmap KeyMap.fromHashMapText . proj
-    {-# INLINE proj #-}
-
-instance Inj JSON.Value where
-    inj = \case
-        JSON.Null -> VNull
-        JSON.Bool b -> inj b
-        JSON.Number n -> inj n
-        JSON.String s -> inj s
-        JSON.Array a -> inj a
-        JSON.Object o -> inj o
-
-instance Proj JSON.Value where
-    proj =
-        forceWHNF >=> \case
-            VNull -> pure JSON.Null
-            VBool b -> pure (JSON.Bool b)
-            VStr s -> pure (JSON.String s)
-            v@(VNum _) -> JSON.Number <$> proj v
-            VArr a -> JSON.Array <$> V.mapM proj a
-            v@(VObj _ _) -> JSON.Object <$> proj v
-            VFun{} -> throwE (ManifestError "function")
-            _ -> throwE (ManifestError "impossible")
-
-liftF :: (Proj a, Inj b) => (a -> b) -> (Value -> EvalM Value)
-liftF f v = (inj $!) . f <$!> proj v
-{-# INLINE liftF #-}
-
-liftF2 :: (Proj a, Proj b, Inj c) => (a -> b -> c) -> Value -> Value -> EvalM Value
-liftF2 f v1 v2 = (inj $!) <$!> liftA2 f (proj v1) (proj v2)
-{-# INLINE liftF2 #-}

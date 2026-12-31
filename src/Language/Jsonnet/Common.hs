@@ -19,6 +19,7 @@ import Data.Text (Text)
 import Data.Typeable (Typeable)
 import GHC.Generics (Generic, Generic1)
 import Language.Jsonnet.Parser.SrcSpan (SrcSpan)
+import qualified Data.Text as T
 
 type Name = Text
 
@@ -159,7 +160,6 @@ data Assert a = Assert
         ( Eq
         , Read
         , Show
-        , Typeable
         , Data
         , Generic
         , Generic1
@@ -180,7 +180,6 @@ data CompSpec a = CompSpec
         ( Eq
         , Read
         , Show
-        , Typeable
         , Data
         , Generic
         , Generic1
@@ -209,7 +208,6 @@ data Visibility = Visible | Hidden | Forced
         , Enum
         , Bounded
         , Generic
-        , Typeable
         , Data
         , Binary
         )
@@ -222,4 +220,4 @@ instance Monoid Visibility where
     mempty = Visible
 
 data Import = Code | Str | Bin
-    deriving (Show, Eq, Ord, Generic, Typeable, Data, Binary)
+    deriving (Show, Eq, Ord, Generic, Data, Binary)
