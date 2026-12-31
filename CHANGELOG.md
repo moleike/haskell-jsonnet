@@ -2,6 +2,16 @@
 
 ## Unreleased changes
 
+## 0.6.0.0 (2026-12-31)
+
+* **New FFI (`Language.Jsonnet.FFI`):** Typed Haskell-Jsonnet FFI supporting
+  Python-style positional, keyword, and default parameters. Functions are paired
+  with a typed parameter list (`Sig`) as an `Fn` (`f :# "x" :> "y" ?= 0`). For
+  backwards compatibility, bare Haskell functions still work via `Inj (a -> b)`
+  without an explicit `Sig`: `AutoFn` recurses on `->` at the type level to
+  synthesize positional parameters (`_1`, `_2`, ...). See the [blog
+  post](https://moleike.github.io/blog/haskell-jsonnet-ffi/) for design details.
+
 ## [0.5.0.0] - 2026-12-01
 
 Five years after the initial version, I sat down to fix object inheritance and

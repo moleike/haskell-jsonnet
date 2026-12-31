@@ -1,6 +1,3 @@
-{-# LANGUAGE DefaultSignatures #-}
-{-# LANGUAGE TemplateHaskell #-}
-
 {- |
 Module                  : Language.Jsonnet.Common
 Copyright               : (c) 2020-2021 Alexandre Moreno
@@ -16,10 +13,8 @@ import Data.Data (Data)
 import Data.Functor.Classes
 import Data.Functor.Classes.Generic
 import Data.Text (Text)
-import Data.Typeable (Typeable)
 import GHC.Generics (Generic, Generic1)
 import Language.Jsonnet.Parser.SrcSpan (SrcSpan)
-import qualified Data.Text as T
 
 type Name = Text
 
@@ -33,7 +28,6 @@ data Literal
         , Eq
         , Ord
         , Generic
-        , Typeable
         , Data
         , Binary
         )
@@ -46,7 +40,6 @@ data Prim
         ( Show
         , Eq
         , Generic
-        , Typeable
         , Data
         , Binary
         )
@@ -78,7 +71,6 @@ data BinOp
         , Enum
         , Bounded
         , Generic
-        , Typeable
         , Data
         , Binary
         )
@@ -97,7 +89,6 @@ data UnyOp
         , Enum
         , Bounded
         , Generic
-        , Typeable
         , Data
         , Binary
         )
@@ -108,7 +99,6 @@ data Strictness = Strict | Lazy
         , Show
         , Read
         , Generic
-        , Typeable
         , Data
         , Binary
         )
@@ -118,7 +108,6 @@ data Arg a = Pos a | Named String a
         ( Eq
         , Read
         , Show
-        , Typeable
         , Data
         , Generic
         , Generic1
@@ -139,7 +128,6 @@ data Args a = Args
         ( Eq
         , Read
         , Show
-        , Typeable
         , Data
         , Generic
         , Generic1

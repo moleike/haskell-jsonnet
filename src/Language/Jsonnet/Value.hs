@@ -41,11 +41,10 @@ module Language.Jsonnet.Value (
     isIntegral,
 ) where
 
-import Control.Lens (Traversal, mapAccumLOf, (^.))
+import Control.Lens ((^.))
 import Control.Monad (foldM, unless, (>=>))
 import Control.Monad.IO.Class (MonadIO (..))
 import Data.Bifunctor (first)
-import Data.Functor.Const (Const (..))
 import Data.HashMap.Strict qualified as H
 import Data.HashSet qualified as HS
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
@@ -61,7 +60,6 @@ import Language.Jsonnet.Object qualified as Object
 import Prelude hiding (compare)
 import Prelude qualified as P
 import Data.Traversable (mapAccumL)
-
 
 expect :: Text -> Value -> EvalError
 expect expected actual = TypeMismatch expected (showTy actual)

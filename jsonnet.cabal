@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               jsonnet
-version:            0.5.0.0
+version:            0.6.0.0
 synopsis:           Jsonnet implementation in pure Haskell
 description:
   Please see the README on GitHub at <https://github.com/moleike/haskell-jsonnet#readme>
